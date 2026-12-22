@@ -170,6 +170,9 @@ func (s *Server) Handler() http.Handler {
 			}
 			return l.SetCurrency(r.Context(), o.TenantID, in.Currency)
 		},
+		"GET /api/v1/currencies": func(r *http.Request, _ ledger.Organization) (any, error) {
+			return items(l.Currencies(r.Context()))
+		},
 		"GET /api/v1/accounts": func(r *http.Request, o ledger.Organization) (any, error) {
 			return items(l.Accounts(r.Context(), o))
 		},

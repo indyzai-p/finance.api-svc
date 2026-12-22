@@ -40,7 +40,7 @@ func install(t *testing.T, db *sql.DB, dialect store.Dialect) {
 	}
 	files := []string{"001_schema.sql"}
 	if dialect == store.Postgres {
-		files = append(files, "002_indexes.sql")
+		files = append(files, "002_indexes.sql", "003_reference_data.sql")
 	}
 	for _, name := range files {
 		raw, err := os.ReadFile(filepath.Join(dir, string(dialect), "finance", name))

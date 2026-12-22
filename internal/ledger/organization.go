@@ -16,19 +16,33 @@ type Organization struct {
 	Precision int    `json:"minorUnits"`
 }
 
-// precisions lists the currencies that do not have two decimal places.
-var precisions = map[string]int{
-	"BIF": 0, "CLP": 0, "DJF": 0, "GNF": 0, "ISK": 0, "JPY": 0, "KMF": 0, "KRW": 0, "PYG": 0, "RWF": 0, "UGX": 0,
-	"VND": 0, "VUV": 0, "XAF": 0, "XOF": 0, "XPF": 0,
-	"BHD": 3, "IQD": 3, "JOD": 3, "KWD": 3, "LYD": 3, "OMR": 3, "TND": 3,
+// minorUnits is the number of decimal places of a currency the ledger accepts (fin_currencies).
+func (l *Ledger) minorUnits(ctx context.Context, r reader, code string) (int, error) {
+	var n int
+	err := r.QueryRowContext(ctx, l.Store.SQL("SELECT minor_units FROM fin_currencies WHERE currency_code=?"), code).Scan(&n)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, Invalid("unsupported currency " + code)
+	}
+	return n, err
 }
 
-// Precision is the number of decimal places of a currency.
-func Precision(currency string) int {
-	if p, ok := precisions[currency]; ok {
-		return p
-	}
-	return 2
+// Currency is one currency a ledger can be kept in.
+type Currency struct {
+	Code       string `json:"code"`
+	Name       string `json:"name"`
+	MinorUnits int    `json:"minorUnits"`
+}
+
+// Currencies lists the currencies a ledger can be kept in.
+func (l *Ledger) Currencies(ctx context.Context) ([]Currency, error) {
+	out := []Currency{}
+	err := l.query(ctx, l.Store, "SELECT currency_code,currency_name,minor_units FROM fin_currencies ORDER BY currency_code", nil, func(rows *sql.Rows) error {
+		var c Currency
+		err := rows.Scan(&c.Code, &c.Name, &c.MinorUnits)
+		out = append(out, c)
+		return err
+	})
+	return out, err
 }
 
 func currencyCode(code string) (string, error) {
@@ -38,24 +52,6 @@ func currencyCode(code string) (string, error) {
 	}
 	return code, nil
 }
-
-// The accounts and mappings every new ledger starts with. POS events post to these codes.
-var (
-	defaultAccounts = []struct{ code, name, kind string }{
-		{"cash", "Cash", "ASSET"},
-		{"sales", "Sales", "INCOME"},
-		{"sales-tax", "Sales tax payable", "LIABILITY"},
-		{"inventory", "Inventory", "ASSET"},
-		{"payables", "Accounts payable", "LIABILITY"},
-		{"inventory-gain", "Inventory gains", "INCOME"},
-		{"inventory-loss", "Inventory losses", "EXPENSE"},
-	}
-	defaultMappings = []struct{ event, debit, credit string }{
-		{PurchaseReceived, "inventory", "payables"},
-		{InventoryGain, "inventory", "inventory-gain"},
-		{InventoryLoss, "inventory-loss", "inventory"},
-	}
-)
 
 func (l *Ledger) findOrganization(ctx context.Context, r reader, tenant string) (Organization, error) {
 	var o Organization
@@ -89,7 +85,11 @@ func (l *Ledger) Organization(ctx context.Context, tenant, name, currency string
 	if r := []rune(name); len(r) > 180 {
 		name = string(r[:180])
 	}
-	o = Organization{ID: stableID("finance/organization", tenant), TenantID: tenant, Name: name, Currency: currency, Precision: Precision(currency)}
+	precision, err := l.minorUnits(ctx, l.Store, currency)
+	if err != nil {
+		return o, err
+	}
+	o = Organization{ID: stableID("finance/organization", tenant), TenantID: tenant, Name: name, Currency: currency, Precision: precision}
 	err = l.write(ctx, func(tx *sql.Tx) error { return l.create(ctx, tx, o) })
 	if err != nil {
 		// Another request may have created it in the meantime.
@@ -105,20 +105,60 @@ func (l *Ledger) create(ctx context.Context, tx *sql.Tx, o Organization) error {
 	if err := l.exec(ctx, tx, "INSERT INTO fin_organizations(organization_id,tenant_id,name,base_currency,minor_units) VALUES(?,?,?,?,?)", o.ID, o.TenantID, o.Name, o.Currency, o.Precision); err != nil {
 		return err
 	}
-	for _, a := range defaultAccounts {
-		if err := l.insertAccount(ctx, tx, o.ID, stableID(o.ID, "account/"+a.code), a.code, a.name, a.kind); err != nil {
+	// The starting chart of accounts, posting rules and periods are seed rows of the schema.
+	var accounts [][3]string
+	err := l.query(ctx, tx, "SELECT account_code,account_name,account_type FROM fin_default_accounts ORDER BY account_code", nil, func(rows *sql.Rows) error {
+		var a [3]string
+		err := rows.Scan(&a[0], &a[1], &a[2])
+		accounts = append(accounts, a)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	var mappings [][3]string
+	err = l.query(ctx, tx, "SELECT event_type,debit_code,credit_code FROM fin_default_mappings ORDER BY event_type", nil, func(rows *sql.Rows) error {
+		var m [3]string
+		err := rows.Scan(&m[0], &m[1], &m[2])
+		mappings = append(mappings, m)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	var periods []string
+	err = l.query(ctx, tx, "SELECT period_code FROM fin_default_periods", nil, func(rows *sql.Rows) error {
+		var code string
+		err := rows.Scan(&code)
+		periods = append(periods, code)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if len(accounts) == 0 || len(periods) == 0 {
+		return errors.New("finance seed data is missing: install the finance schema with its reference data")
+	}
+	for _, a := range accounts {
+		if err := l.insertAccount(ctx, tx, o.ID, stableID(o.ID, "account/"+a[0]), a[0], a[1], a[2]); err != nil {
 			return err
 		}
 	}
-	for _, m := range defaultMappings {
+	for _, m := range mappings {
 		err := l.exec(ctx, tx, "INSERT INTO fin_account_mappings(account_mapping_id,organization_id,event_type,debit_account_id,credit_account_id) VALUES(?,?,?,?,?)",
-			stableID(o.ID, "mapping/"+m.event), o.ID, m.event, stableID(o.ID, "account/"+m.debit), stableID(o.ID, "account/"+m.credit))
+			stableID(o.ID, "mapping/"+m[0]), o.ID, m[0], stableID(o.ID, "account/"+m[1]), stableID(o.ID, "account/"+m[2]))
 		if err != nil {
 			return err
 		}
 	}
-	return l.exec(ctx, tx, "INSERT INTO fin_fiscal_periods(fiscal_period_id,organization_id,period_code,date_from,date_to,status) VALUES(?,?,?,DATE(?),DATE(?),?)",
-		stableID(o.ID, "period/default"), o.ID, "DEFAULT", "2000-01-01", "2099-12-31", Open)
+	for _, code := range periods {
+		err := l.exec(ctx, tx, "INSERT INTO fin_fiscal_periods(fiscal_period_id,organization_id,period_code,date_from,date_to,status) SELECT ?,?,period_code,date_from,date_to,status FROM fin_default_periods WHERE period_code=?",
+			stableID(o.ID, "period/"+code), o.ID, code)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // SetCurrency changes the ledger currency, which is possible only while nothing has been posted.
@@ -139,7 +179,10 @@ func (l *Ledger) SetCurrency(ctx context.Context, tenant, currency string) (Orga
 		if n > 0 {
 			return Invalid("the currency cannot change after journals are posted")
 		}
-		o.Currency, o.Precision = currency, Precision(currency)
+		o.Currency = currency
+		if o.Precision, err = l.minorUnits(ctx, tx, currency); err != nil {
+			return err
+		}
 		return l.exec(ctx, tx, "UPDATE fin_organizations SET base_currency=?,minor_units=?,updated_at=CURRENT_TIMESTAMP WHERE organization_id=?", o.Currency, o.Precision, o.ID)
 	})
 	return o, err

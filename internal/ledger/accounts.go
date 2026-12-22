@@ -144,6 +144,7 @@ func (l *Ledger) DeleteAccount(ctx context.Context, org Organization, id string)
 // Mapping names the accounts an accounting event posts to.
 type Mapping struct {
 	EventType string `json:"eventType"`
+	Label     string `json:"label,omitempty"`
 	DebitID   string `json:"debitAccountId"`
 	CreditID  string `json:"creditAccountId"`
 }
@@ -154,10 +155,10 @@ var MappingEvents = []string{PurchaseReceived, InventoryGain, InventoryLoss}
 // Mappings lists the account mappings.
 func (l *Ledger) Mappings(ctx context.Context, org Organization) ([]Mapping, error) {
 	out := []Mapping{}
-	err := l.query(ctx, l.Store, "SELECT event_type,debit_account_id,credit_account_id FROM fin_account_mappings WHERE organization_id=? AND business_type_id IS NULL ORDER BY event_type", []any{org.ID}, func(rows *sql.Rows) error {
+	err := l.query(ctx, l.Store, "SELECT d.event_type,d.label,m.debit_account_id,m.credit_account_id FROM fin_default_mappings d LEFT JOIN fin_account_mappings m ON m.organization_id=? AND m.event_type=d.event_type AND m.business_type_id IS NULL ORDER BY d.event_type", []any{org.ID}, func(rows *sql.Rows) error {
 		var m Mapping
 		var debit, credit sql.NullString
-		err := rows.Scan(&m.EventType, &debit, &credit)
+		err := rows.Scan(&m.EventType, &m.Label, &debit, &credit)
 		m.DebitID, m.CreditID = debit.String, credit.String
 		out = append(out, m)
 		return err
