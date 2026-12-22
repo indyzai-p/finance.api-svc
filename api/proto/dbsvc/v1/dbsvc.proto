@@ -1,0 +1,155 @@
+syntax = "proto3";
+
+package dbsvc.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "indyzai/payroll/internal/platform/dbsvc/dbsvcv1;dbsvcv1";
+
+// DB is served by both engine processes (db-postgres-svc, db-oracle-svc).
+// Every call names a module (auth, pos, ...) and carries that module's token as
+// `authorization: Bearer <token>` metadata. SQL is the engine's own dialect;
+// bind with $1.. on PostgreSQL and :1.. on Oracle.
+service DB {
+  rpc Query(StatementRequest) returns (Result);
+  rpc Exec(StatementRequest) returns (Result);
+  // Batch runs the statements in order on one pooled connection. With
+  // transactional=true they are one transaction: all commit or none do.
+  // The first failing statement aborts the batch; its error carries DBError details.
+  rpc Batch(BatchRequest) returns (BatchResponse);
+  // Session pins one pooled connection to one transaction for callers that
+  // branch on results between statements. The first message must be Begin;
+  // the transaction ends with Commit, Rollback, a closed stream, or the idle
+  // timeout (all but Commit roll back). A statement error does not end the
+  // stream, so the caller can still send Rollback.
+  rpc Session(stream SessionRequest) returns (stream SessionResponse);
+  rpc Stats(StatsRequest) returns (PoolStats);
+}
+
+// Testbed gives tests isolated schemas in the testing module's (`bdd`) database, so a test needs no
+// copy of any module's SQL: it asks db-svc for an empty schema, or one with module schemas already
+// installed, runs its statements through the DB service with the x-dbsvc-schema metadata set to that
+// schema (module `bdd` only), and drops it afterwards. Served only when db-svc runs with
+// DBSVC_TEST_MODULE=true, with the same bearer token as module `bdd`.
+service Testbed {
+  // CreateSchema makes a new empty schema (named bdd_ plus random hex) and installs the listed
+  // modules into it, the modules they read first.
+  rpc CreateSchema(CreateSchemaRequest) returns (CreateSchemaResponse);
+  // InstallSchema installs modules into an existing test schema, for tests that prepare data first.
+  rpc InstallSchema(InstallSchemaRequest) returns (InstallSchemaResponse);
+  rpc DropSchema(DropSchemaRequest) returns (DropSchemaResponse);
+}
+
+message CreateSchemaRequest {
+  repeated string install = 1;
+}
+
+message CreateSchemaResponse {
+  string schema = 1;
+}
+
+message InstallSchemaRequest {
+  string schema = 1;
+  repeated string install = 2;
+}
+
+message InstallSchemaResponse {}
+
+message DropSchemaRequest {
+  string schema = 1;
+}
+
+message DropSchemaResponse {}
+
+// Value keeps SQL types intact across the wire.
+message Value {
+  oneof kind {
+    bool null = 1;
+    int64 int = 2;
+    double double = 3;
+    bool bool = 4;
+    string string = 5;
+    bytes bytes = 6;
+    google.protobuf.Timestamp time = 7;
+  }
+}
+
+message Statement {
+  string sql = 1;
+  repeated Value args = 2;
+}
+
+message StatementRequest {
+  string module = 1;
+  Statement statement = 2;
+}
+
+message BatchRequest {
+  string module = 1;
+  repeated Statement statements = 2;
+  bool transactional = 3;
+}
+
+message Row {
+  repeated Value cells = 1;
+}
+
+message Result {
+  repeated string columns = 1;
+  repeated Row rows = 2;
+  int64 rows_affected = 3;
+}
+
+message BatchResponse {
+  repeated Result results = 1;
+}
+
+// DBError is the database's own error (SQLSTATE on PostgreSQL, ORA-nnnnn on
+// Oracle), sent as a status detail on unary calls and in SessionResponse.
+message DBError {
+  string code = 1;
+  string message = 2;
+  string detail = 3;
+  string constraint = 4;
+  string table = 5;
+  string column = 6;
+}
+
+message Begin {
+  string module = 1;
+  bool read_only = 2;
+}
+
+message Commit {}
+
+message Rollback {}
+
+message SessionRequest {
+  oneof op {
+    Begin begin = 1;
+    Statement query = 2;
+    Statement exec = 3;
+    Commit commit = 4;
+    Rollback rollback = 5;
+  }
+}
+
+message SessionResponse {
+  oneof op {
+    Result result = 1;
+    // done acknowledges Begin, Commit and Rollback.
+    bool done = 2;
+    DBError error = 3;
+  }
+}
+
+message StatsRequest {
+  string module = 1;
+}
+
+message PoolStats {
+  int32 max = 1;
+  int32 open = 2;
+  int32 idle = 3;
+  int32 in_use = 4;
+}

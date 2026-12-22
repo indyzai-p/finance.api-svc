@@ -1,0 +1,4 @@
+.env*
+.DS_Store
+/finance-api-svc
+/finance-accounting-svc

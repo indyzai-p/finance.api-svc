@@ -1,0 +1,59 @@
+# Finance services only. The database (MySQL by default) runs in the shared stack (../../indyzai.infra,
+# profile mysql) and is reached through indyzai.db-svc, which also installs the schema
+# (migrations/<engine>/finance). This repo holds no database credentials. Use `make up`.
+name: indyzai-finance
+
+x-podman:
+  in_pod: false
+
+x-db-env: &db-env
+  # Another engine: DIALECT=postgres|oracle and DBSVC_ADDR=db-postgres-svc:9090|db-oracle-svc:9090.
+  FINANCE_DB_DIALECT: ${FINANCE_DB_DIALECT:-mysql}
+  DBSVC_ADDR: ${DBSVC_ADDR:-db-mysql-svc:9090}
+  DBSVC_MODULE: finance
+  DBSVC_TOKEN: ${DBSVC_FINANCE_TOKEN:?run make up, which creates it in indyzai.db-svc}
+  FINANCE_DEFAULT_CURRENCY: ${FINANCE_DEFAULT_CURRENCY:-INR}
+
+networks:
+  shared:
+    name: indyzai-shared
+    external: true
+
+services:
+  api:
+    container_name: finance-api
+    build:
+      context: .
+      args: {SERVICE: finance-api-svc}
+    image: localhost/indyzai-finance-api:local
+    restart: always
+    mem_limit: 96m
+    environment:
+      <<: *db-env
+      DBSVC_SERVICE: finance-api
+      AUTH_GRPC_ADDR: ${AUTH_GRPC_ADDR:-auth-api:30051}
+      FINANCE_ROLES: ${FINANCE_ROLES:-}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:9601,*.${GATEWAY_DOMAIN:-indyzai.local},*.indyzai.com}
+    # Plain HTTP, so loopback only. Browsers use the gateway (api.<domain>/finance/).
+    ports:
+      - "${FINANCE_API_BIND:-127.0.0.1}:${FINANCE_API_PORT:-9602}:8080"
+    healthcheck:
+      test: ["CMD", "service", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    networks: [shared]
+  accounting:
+    container_name: finance-accounting
+    build:
+      context: .
+      args: {SERVICE: finance-accounting-svc}
+    image: localhost/indyzai-finance-accounting:local
+    restart: always
+    mem_limit: 96m
+    environment:
+      <<: *db-env
+      DBSVC_SERVICE: finance-accounting
+      # POS publishes into its vhost `pos`; finance has its own broker user there.
+      AMQP_URL: amqp://finance:${FINANCE_AMQP_PASSWORD:?run make -C ../../indyzai.infra up first}@lavinmq:5672/pos
+    networks: [shared]
