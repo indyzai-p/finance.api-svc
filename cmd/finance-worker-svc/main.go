@@ -1,4 +1,4 @@
-// finance-accounting-svc posts the accounting events published by POS (AMQP_URL) to the ledger.
+// finance-worker-svc posts the accounting events published by POS (AMQP_URL) to the ledger.
 package main
 
 import (
@@ -38,7 +38,7 @@ func run() error {
 
 func main() {
 	if err := run(); err != nil {
-		slog.Error("finance-accounting-svc", "error", err)
+		slog.Error("finance-worker-svc", "error", err)
 		os.Exit(1)
 	}
 }

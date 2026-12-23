@@ -63,6 +63,9 @@ func (e Event) Validate() error {
 			if l.Account == "" || len(l.Account) > 50 || !slices.Contains(AccountTypes, l.AccountType) {
 				return Invalid("invalid accounting event line")
 			}
+			if ValidUUID(l.Account) {
+				return Invalid("accounting event lines name accounts by code, not id: " + l.Account)
+			}
 		}
 	case PurchaseReceived, InventoryMoved:
 		if e.AmountMinor != nil && *e.AmountMinor != 0 && !slices.Contains(MappingEvents, e.Mapping) {

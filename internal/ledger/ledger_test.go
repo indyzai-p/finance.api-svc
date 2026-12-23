@@ -39,6 +39,9 @@ func install(t *testing.T, db *sql.DB, dialect store.Dialect) {
 		return
 	}
 	files := []string{"001_schema.sql"}
+	if dialect == store.MySQL {
+		files = append(files, "002_books.sql", "003_personal.sql")
+	}
 	if dialect == store.Postgres {
 		files = append(files, "002_indexes.sql", "003_reference_data.sql")
 	}
@@ -77,7 +80,10 @@ func TestLedger(t *testing.T) {
 			}
 			defer db.Close()
 			install(t, db, target.dialect)
-			scenario(t, &ledger.Ledger{Store: store.Store{DB: db, Dialect: target.dialect}, DefaultCurrency: "INR"})
+			l := &ledger.Ledger{Store: store.Store{DB: db, Dialect: target.dialect}, DefaultCurrency: "INR", Keys: testKeys(t)}
+			scenario(t, l)
+			books(t, l)
+			personal(t, l)
 		})
 	}
 }

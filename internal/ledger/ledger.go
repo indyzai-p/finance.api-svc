@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"indyzai/finance/internal/platform/store"
+	"indyzai/finance/internal/secure"
 )
 
 // Invalid is a request the ledger refuses; its text is safe to show to the caller.
@@ -31,6 +32,8 @@ type Ledger struct {
 	Store store.Store
 	// DefaultCurrency is the currency of an organization that first appears through the API.
 	DefaultCurrency string
+	// Keys encrypts personal and banking data. The API requires it; event posting does not.
+	Keys *secure.Keyring
 }
 
 // reader is *sql.DB or *sql.Tx.

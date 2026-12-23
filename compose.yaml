@@ -31,7 +31,13 @@ services:
     environment:
       <<: *db-env
       DBSVC_SERVICE: finance-api
+      FINANCE_ENCRYPTION_KEYS: ${FINANCE_ENCRYPTION_KEYS:?run make setup first}
+      FINANCE_ENCRYPTION_ACTIVE_KEY_ID: ${FINANCE_ENCRYPTION_ACTIVE_KEY_ID:?run make setup first}
+      FINANCE_INDEX_KEY: ${FINANCE_INDEX_KEY:?run make setup first}
       AUTH_GRPC_ADDR: ${AUTH_GRPC_ADDR:-auth-api:30051}
+      # Organization features come from the Finance subscription in the auth service.
+      AUTH_URL: ${AUTH_URL:-http://auth-api:3504}
+      FINANCE_AUTH_APPLICATION_ID: ${FINANCE_AUTH_APPLICATION_ID:-}
       FINANCE_ROLES: ${FINANCE_ROLES:-}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:9601,*.${GATEWAY_DOMAIN:-indyzai.local},*.indyzai.com}
     # Plain HTTP, so loopback only. Browsers use the gateway (api.<domain>/finance/).
@@ -43,17 +49,17 @@ services:
       timeout: 5s
       retries: 3
     networks: [shared]
-  accounting:
-    container_name: finance-accounting
+  worker:
+    container_name: finance-worker
     build:
       context: .
-      args: {SERVICE: finance-accounting-svc}
-    image: localhost/indyzai-finance-accounting:local
+      args: {SERVICE: finance-worker-svc}
+    image: localhost/indyzai-finance-worker:local
     restart: always
     mem_limit: 96m
     environment:
       <<: *db-env
-      DBSVC_SERVICE: finance-accounting
+      DBSVC_SERVICE: finance-worker
       # POS publishes into its vhost `pos`; finance has its own broker user there.
       AMQP_URL: amqp://finance:${FINANCE_AMQP_PASSWORD:?run make -C ../../indyzai.infra up first}@lavinmq:5672/pos
     networks: [shared]

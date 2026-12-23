@@ -179,6 +179,12 @@ func (l *Ledger) SetCurrency(ctx context.Context, tenant, currency string) (Orga
 		if n > 0 {
 			return Invalid("the currency cannot change after journals are posted")
 		}
+		if n, err = l.count(ctx, tx, "SELECT COUNT(*) FROM fin_documents WHERE organization_id=?", o.ID); err != nil {
+			return err
+		}
+		if n > 0 {
+			return Invalid("the currency cannot change once invoices or bills exist")
+		}
 		o.Currency = currency
 		if o.Precision, err = l.minorUnits(ctx, tx, currency); err != nil {
 			return err

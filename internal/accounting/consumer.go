@@ -18,7 +18,7 @@ import (
 // The broker topology. Exchange is shared with the publisher (pos.api-svc).
 const (
 	Exchange = "pos.accounting"
-	Queue    = "finance-accounting-svc"
+	Queue    = "finance-worker-svc"
 	// Failed keeps the messages the ledger refused, for someone to look at and publish again.
 	Failed = Queue + ".failed"
 )

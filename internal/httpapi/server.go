@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -19,11 +20,33 @@ import (
 
 // Server serves the API.
 type Server struct {
-	Auth    Authenticator
-	Ledger  *ledger.Ledger
-	Roles   []string
-	Origins []string
-	Ping    func(context.Context) error
+	Auth         Authenticator
+	Entitlements Entitlements
+	Ledger       *ledger.Ledger
+	Roles        []string
+	Origins      []string
+	Ping         func(context.Context) error
+}
+
+type actorKey struct{}
+
+func actor(r *http.Request) ledger.Actor {
+	a, _ := r.Context().Value(actorKey{}).(ledger.Actor)
+	return a
+}
+
+// logged records a successful change that the ledger does not record itself.
+func (s *Server) logged(r *http.Request, o ledger.Organization, action, entity, id string, v any, err error) (any, error) {
+	if err == nil && s.Ledger.Keys != nil {
+		err = s.Ledger.Record(r.Context(), o, actor(r), action, entity, id, v)
+	}
+	return v, err
+}
+
+// body decodes the request into a T.
+func body[T any](r *http.Request) (T, error) {
+	var v T
+	return v, decode(r, &v)
 }
 
 // handler answers one request with a JSON value, or an error.
@@ -58,6 +81,8 @@ func failError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.As(err, &invalid):
 		fail(w, http.StatusBadRequest, invalid.Error())
+	case errors.Is(err, ledger.ErrForbidden):
+		fail(w, http.StatusForbidden, err.Error())
 	case errors.Is(err, ledger.ErrNotFound):
 		fail(w, http.StatusNotFound, "not found")
 	default:
@@ -66,29 +91,36 @@ func failError(w http.ResponseWriter, err error) {
 	}
 }
 
-func (s *Server) session(w http.ResponseWriter, r *http.Request) (Session, bool) {
+func (s *Server) session(w http.ResponseWriter, r *http.Request) (Session, string, bool) {
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok || token == "" {
 		fail(w, http.StatusUnauthorized, "bearer token required")
-		return Session{}, false
+		return Session{}, "", false
 	}
 	session, err := s.Auth.Session(r.Context(), token)
 	if errors.Is(err, ErrUnauthenticated) {
 		fail(w, http.StatusUnauthorized, "invalid token")
-		return session, false
+		return session, "", false
 	}
 	if err != nil {
 		slog.Error("validate session", "error", err)
 		fail(w, http.StatusServiceUnavailable, "sign-in service unavailable")
-		return session, false
+		return session, "", false
 	}
-	return session, true
+	return session, token, true
 }
 
-// scoped checks the caller's role in the organization and opens its ledger.
-func (s *Server) scoped(h handler) http.HandlerFunc {
+func (s *Server) features(ctx context.Context, token, tenant string) ([]string, error) {
+	if s.Entitlements == nil {
+		return nil, nil
+	}
+	return s.Entitlements.Features(ctx, token, tenant)
+}
+
+// scoped checks the caller's role and entitlements in the organization and opens its ledger.
+func (s *Server) scoped(pattern string, h handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		session, ok := s.session(w, r)
+		session, token, ok := s.session(w, r)
 		if !ok {
 			return
 		}
@@ -98,12 +130,23 @@ func (s *Server) scoped(h handler) http.HandlerFunc {
 			fail(w, http.StatusForbidden, "no finance access to this organization")
 			return
 		}
+		granted, err := s.features(r.Context(), token, want)
+		if err != nil {
+			failError(w, err)
+			return
+		}
+		r = r.WithContext(context.WithValue(r.Context(), featureKey{}, granted))
+		if !has(r, routeFeatures[pattern]...) {
+			fail(w, http.StatusForbidden, "your organization's subscription or your role does not include this")
+			return
+		}
 		org, err := s.Ledger.Organization(r.Context(), want, session.Tenants[i].Name, "")
 		if err != nil {
 			failError(w, err)
 			return
 		}
-		v, err := h(r, org)
+		actor := ledger.Actor{ID: session.User, Role: normalizeRole(session.Tenants[i].Role)}
+		v, err := h(r.WithContext(context.WithValue(r.Context(), actorKey{}, actor)), org)
 		if err != nil {
 			failError(w, err)
 			return
@@ -112,18 +155,32 @@ func (s *Server) scoped(h handler) http.HandlerFunc {
 	}
 }
 
+// tenants lists the organizations whose books the caller may open, with what they may see in each.
+// memberships counts every organization, so a person with none is offered personal finance.
 func (s *Server) tenants(w http.ResponseWriter, r *http.Request) {
-	session, ok := s.session(w, r)
+	session, token, ok := s.session(w, r)
 	if !ok {
 		return
 	}
-	items := []Tenant{}
+	type entitledTenant struct {
+		Tenant
+		Features []string `json:"features"`
+	}
+	items := []entitledTenant{}
 	for _, t := range session.Tenants {
-		if allowed(t, s.Roles) {
-			items = append(items, t)
+		if !allowed(t, s.Roles) {
+			continue
+		}
+		granted, err := s.features(r.Context(), token, t.ID)
+		if err != nil {
+			failError(w, err)
+			return
+		}
+		if len(granted) > 0 {
+			items = append(items, entitledTenant{t, granted})
 		}
 	}
-	reply(w, http.StatusOK, map[string]any{"items": items})
+	reply(w, http.StatusOK, map[string]any{"items": items, "memberships": len(session.Tenants)})
 }
 
 func number(r *http.Request, name string, fallback, low, high int) (int, error) {
@@ -158,6 +215,8 @@ func (s *Server) Handler() http.Handler {
 	})
 	m.HandleFunc("GET /api/v1/tenants", s.tenants)
 
+	s.personalRoutes(m)
+
 	l := s.Ledger
 	routes := map[string]handler{
 		"GET /api/v1/organization": func(r *http.Request, o ledger.Organization) (any, error) { return o, nil },
@@ -168,7 +227,8 @@ func (s *Server) Handler() http.Handler {
 			if err := decode(r, &in); err != nil {
 				return nil, err
 			}
-			return l.SetCurrency(r.Context(), o.TenantID, in.Currency)
+			v, err := l.SetCurrency(r.Context(), o.TenantID, in.Currency)
+			return s.logged(r, o, "currency", "organization", o.ID, v, err)
 		},
 		"GET /api/v1/currencies": func(r *http.Request, _ ledger.Organization) (any, error) {
 			return items(l.Currencies(r.Context()))
@@ -181,17 +241,20 @@ func (s *Server) Handler() http.Handler {
 			if err := decode(r, &in); err != nil {
 				return nil, err
 			}
-			return l.CreateAccount(r.Context(), o, in)
+			v, err := l.CreateAccount(r.Context(), o, in)
+			return s.logged(r, o, "create", "account", v.ID, v, err)
 		},
 		"PUT /api/v1/accounts/{id}": func(r *http.Request, o ledger.Organization) (any, error) {
 			var in ledger.Account
 			if err := decode(r, &in); err != nil {
 				return nil, err
 			}
-			return l.UpdateAccount(r.Context(), o, r.PathValue("id"), in)
+			v, err := l.UpdateAccount(r.Context(), o, r.PathValue("id"), in)
+			return s.logged(r, o, "update", "account", v.ID, v, err)
 		},
 		"DELETE /api/v1/accounts/{id}": func(r *http.Request, o ledger.Organization) (any, error) {
-			return map[string]bool{"deleted": true}, l.DeleteAccount(r.Context(), o, r.PathValue("id"))
+			id := r.PathValue("id")
+			return s.logged(r, o, "delete", "account", id, map[string]bool{"deleted": true}, l.DeleteAccount(r.Context(), o, id))
 		},
 		"GET /api/v1/periods": func(r *http.Request, o ledger.Organization) (any, error) {
 			return items(l.Periods(r.Context(), o))
@@ -201,7 +264,8 @@ func (s *Server) Handler() http.Handler {
 			if err := decode(r, &in); err != nil {
 				return nil, err
 			}
-			return l.SavePeriod(r.Context(), o, "", in)
+			v, err := l.SavePeriod(r.Context(), o, "", in)
+			return s.logged(r, o, "create", "period", v.ID, v, err)
 		},
 		"PUT /api/v1/periods/{id}": func(r *http.Request, o ledger.Organization) (any, error) {
 			var in ledger.Period
@@ -212,7 +276,8 @@ func (s *Server) Handler() http.Handler {
 			if !ledger.ValidUUID(id) {
 				return nil, ledger.ErrNotFound
 			}
-			return l.SavePeriod(r.Context(), o, id, in)
+			v, err := l.SavePeriod(r.Context(), o, id, in)
+			return s.logged(r, o, "update", "period", v.ID, v, err)
 		},
 		"GET /api/v1/mappings": func(r *http.Request, o ledger.Organization) (any, error) {
 			return items(l.Mappings(r.Context(), o))
@@ -222,7 +287,8 @@ func (s *Server) Handler() http.Handler {
 			if err := decode(r, &in); err != nil {
 				return nil, err
 			}
-			return in, l.SetMapping(r.Context(), o, in)
+			err := l.SetMapping(r.Context(), o, in)
+			return s.logged(r, o, "update", "mapping", in.EventType, in, err)
 		},
 		"GET /api/v1/journals": func(r *http.Request, o ledger.Organization) (any, error) {
 			limit, err := number(r, "limit", 50, 1, 500)
@@ -244,7 +310,7 @@ func (s *Server) Handler() http.Handler {
 			if err := decode(r, &in); err != nil {
 				return nil, err
 			}
-			id, err := l.Post(r.Context(), o, in)
+			id, err := l.PostManual(r.Context(), o, actor(r), in)
 			return map[string]string{"id": id}, err
 		},
 		"GET /api/v1/documents/{id}/journal": func(r *http.Request, o ledger.Organization) (any, error) {
@@ -254,10 +320,11 @@ func (s *Server) Handler() http.Handler {
 			return items(l.TrialBalance(r.Context(), o, span(r)))
 		},
 	}
+	maps.Copy(routes, s.bookRoutes())
 	for pattern, h := range routes {
-		m.HandleFunc(pattern, s.scoped(h))
+		m.HandleFunc(pattern, s.scoped(pattern, h))
 	}
-	return s.cors(http.MaxBytesHandler(m, 1<<20))
+	return s.cors(http.MaxBytesHandler(m, 3<<20))
 }
 
 // originAllowed matches an exact origin, "host:port" or "*.domain".
