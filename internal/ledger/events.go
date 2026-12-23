@@ -17,8 +17,9 @@ const (
 )
 
 // EventVersion is the accounting event contract this service reads. Its publisher is
-// pos.api-svc internal/platform/accountingevents: change both together.
-const EventVersion = 2
+// pos.api-svc internal/platform/accountingevents: change both together. Version 2 events, which carry
+// no GST detail, are still accepted.
+const EventVersion = 3
 
 // Event is a self-contained accounting event: everything needed to post it travels with it.
 type Event struct {
@@ -39,6 +40,10 @@ type Event struct {
 	// organization's mapping. A null amount means the source could not value it.
 	Mapping     string `json:"mapping,omitempty"`
 	AmountMinor *int64 `json:"amountMinor,omitempty"`
+	// GST describes a retail sale or refund for the GST returns; only for rupee ledgers, since version 3.
+	GST *EventGST `json:"gst,omitempty"`
+	// Records are set on record.saved, which posts no journal.
+	Records []EventRecord `json:"records,omitempty"`
 }
 
 // EventLine is a line of a retail journal. AccountType is used if the account has to be created.
@@ -51,7 +56,7 @@ type EventLine struct {
 
 // Validate reports whether the event can ever be posted.
 func (e Event) Validate() error {
-	if e.Version != EventVersion || !ValidUUID(e.ID) || !ValidUUID(e.DocumentID) || e.TenantID == "" || len(e.TenantID) > 80 || len(e.Currency) != 3 {
+	if e.Version < 2 || e.Version > EventVersion || !ValidUUID(e.ID) || !ValidUUID(e.DocumentID) || e.TenantID == "" || len(e.TenantID) > 80 || len(e.Currency) != 3 {
 		return Invalid("invalid accounting event")
 	}
 	if _, err := parseDate(e.PostingDate, "postingDate"); err != nil {
@@ -67,10 +72,15 @@ func (e Event) Validate() error {
 				return Invalid("accounting event lines name accounts by code, not id: " + l.Account)
 			}
 		}
+		if e.GST != nil {
+			return e.validateGST()
+		}
 	case PurchaseReceived, InventoryMoved:
 		if e.AmountMinor != nil && *e.AmountMinor != 0 && !slices.Contains(MappingEvents, e.Mapping) {
 			return Invalid("unknown account mapping")
 		}
+	case RecordSaved:
+		return e.validateRecords()
 	default:
 		return Invalid("unsupported event type")
 	}
@@ -95,6 +105,10 @@ func (l *Ledger) Apply(ctx context.Context, e Event) (string, error) {
 	// Posting amounts counted in other decimal places would misstate them.
 	if e.MinorUnits != org.Precision {
 		return "", Invalid("the event's decimal places do not match the ledger currency")
+	}
+	if e.Type == RecordSaved {
+		// Keeping a record again changes nothing, so no processed-event mark is needed.
+		return "recorded", l.saveRecords(ctx, org, e)
 	}
 	done := func(r reader) (bool, error) {
 		n, err := l.count(ctx, r, "SELECT COUNT(*) FROM fin_processed_events WHERE organization_id=? AND source_event_id=?", org.ID, strings.ToLower(e.ID))
@@ -131,6 +145,12 @@ func (l *Ledger) Apply(ctx context.Context, e Event) (string, error) {
 func (l *Ledger) journalFor(ctx context.Context, tx *sql.Tx, org Organization, e Event) (Journal, string, error) {
 	j := Journal{EventID: e.ID, Description: e.Memo, Date: e.PostingDate}
 	if e.Type == RetailSettled {
+		if e.GST != nil {
+			fresh, err := l.recordPOSSale(ctx, tx, org, &e)
+			if err != nil || !fresh {
+				return j, "duplicate", err
+			}
+		}
 		if len(e.Lines) == 0 {
 			return j, "zero_value", nil
 		}

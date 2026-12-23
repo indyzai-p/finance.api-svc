@@ -34,6 +34,8 @@ type Ledger struct {
 	DefaultCurrency string
 	// Keys encrypts personal and banking data. The API requires it; event posting does not.
 	Keys *secure.Keyring
+	// GSP files GST returns directly; nil when no provider is set up.
+	GSP *GSP
 }
 
 // reader is *sql.DB or *sql.Tx.

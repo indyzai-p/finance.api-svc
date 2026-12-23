@@ -267,8 +267,20 @@ func (l *Ledger) PostManual(ctx context.Context, org Organization, a Actor, j Jo
 	if err := j.Validate(); err != nil {
 		return "", err
 	}
+	// Where documents need a second person, a journal typed by hand needs an administrator.
+	profile, err := l.profile(ctx, l.Store, org)
+	if err != nil {
+		return "", err
+	}
+	if profile.RequireApproval && !a.Admin() {
+		return "", ErrForbidden
+	}
+	// The memo of a tax payment is what marks a month as paid.
+	if strings.HasPrefix(strings.TrimSpace(j.Description), gstPayment) {
+		return "", Invalid("descriptions starting with \"GST payment\" are reserved for tax payments")
+	}
 	_, id, hash := identify(org.ID, j)
-	err := l.change(ctx, org, func(tx *sql.Tx) error {
+	err = l.change(ctx, org, func(tx *sql.Tx) error {
 		if seen, err := l.posted(ctx, tx, org.ID, id, hash); err != nil || seen {
 			return err
 		}
@@ -307,7 +319,19 @@ func (l *Ledger) ReverseJournal(ctx context.Context, org Organization, a Actor, 
 		if _, err := l.next(ctx, tx, org, "rev-"+journal); err != nil {
 			return err
 		}
-		if id, err = l.reverse(ctx, tx, org, journal, "rev-"+journal, date, "Reversal of "+journal); err != nil {
+		memo := "Reversal of " + journal
+		var original sql.NullString
+		if err := tx.QueryRowContext(ctx, l.Store.SQL("SELECT memo FROM fin_journals WHERE organization_id=? AND journal_id=?"), org.ID, journal).Scan(&original); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if strings.HasPrefix(original.String, gstPayment) {
+			// A reversed tax payment has to reopen its month.
+			if strings.HasSuffix(original.String, " reversed") {
+				return Invalid("pay the month again instead of reversing the reversal")
+			}
+			memo = original.String + " reversed"
+		}
+		if id, err = l.reverse(ctx, tx, org, journal, "rev-"+journal, date, memo); err != nil {
 			return err
 		}
 		return l.audit(ctx, tx, org, a, "reverse", "journal", journal, nil, map[string]string{"reversal": id, "date": date})

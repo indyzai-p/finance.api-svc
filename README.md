@@ -71,17 +71,37 @@ countries, the UAE, Saudi Arabia, Bahrain, Oman, Qatar and Kuwait. Rates are dat
 change or add codes. **Have an accountant check them**; they were not taken from official notifications.
 Not covered: documents in a foreign currency, EU OSS rates, item-level rate lookup, e-invoicing and filing.
 
+## GST returns
+
+`/api/v1/gst` prepares a month's GSTR-1 and GSTR-3B (the portal's JSON), works out the input-credit set-off, posts the tax
+payment, matches a GSTR-2B download against bills and records each filing's ARN. A recorded filing locks that month's
+documents. `/api/v1/gst/due` gives what is owed as the books stand.
+
+Nothing is sent to the government unless `FINANCE_GSP_URL` (https) and `FINANCE_GSP_TOKEN` point at a licensed GSP, or an
+adapter for one, and an administrator presses the file button. The service POSTs `{type, gstin, period, return}` and
+expects `{"arn": "..."}`. Not covered: QRMP, e-invoice and e-way bill,
+and credit blocked under section 17(5).
+
+POS sales and refunds of rupee ledgers are included from the detail their accounting events carry (version 3): their
+tax is posted to `output-cgst`, `output-sgst` and `output-igst`. The till sells over the counter, so POS always sends
+CGST and SGST. The HSN or SAC code is the `hsn` setting of the POS product, and the buyer's GSTIN the customer's tax
+number. A bill that arrives after its month is filed is reported in the next open month. Older events post to
+`sales-tax` and are not in the returns.
+
 ## Encryption
 
 Tax numbers, addresses, contacts, bank details, attachments and audit details are sealed with AES-256-GCM,
-each bound to its organization and row. Names, amounts and document lines are not. `make setup` writes the
+each bound to its organization and row. Names, amounts, document lines and POS bill details (including the buyer's
+GSTIN) are not. `make setup` writes the
 keys to `.env`; **back them up**. To rotate, add a key to `FINANCE_ENCRYPTION_KEYS`, make it active and keep
 the old ones. `FINANCE_INDEX_KEY` (duplicate detection and the audit chain) must never change.
 
 ## Upgrading
 
 MySQL picks up `002_books.sql` and `003_personal.sql` on the next `make up`. PostgreSQL and Oracle install a schema only into an empty
-database, so an existing finance database there has to be recreated.
+database, so an existing finance database there has to be recreated; files numbered from `004_` are the exception and
+are applied to an existing one by db-svc's migrate. Run that migration and deploy the finance worker before POS: an
+older worker refuses version 3 events.
 
 A new ledger starts with the accounts `cash`, `sales`, `sales-tax`, `inventory`, `payables`, `inventory-gain`,
 `inventory-loss`, their mappings, and one open period `DEFAULT` (2000–2099).
@@ -104,3 +124,13 @@ posted once. An event the ledger refuses (closed period, missing mapping, bad co
 | `FINANCE_DEFAULT_CURRENCY` | `INR` |
 | `FINANCE_ENCRYPTION_KEYS`, `FINANCE_ENCRYPTION_ACTIVE_KEY_ID`, `FINANCE_INDEX_KEY` | API only; `make setup` |
 | `FINANCE_ROLES`, `CORS_ORIGINS`, `HTTP_ADDR` | |
+
+## Point of sale as the source
+
+Once an organization has received anything from `pos.api-svc`, its parties, sales, purchases and payments are
+read-only here (`GET /api/v1/records`); corrections are made in the POS or by adjustment journal. Organizations
+without a POS keep manual entry. `make sync-finance` in `pos.api-svc` resends everything already in the POS.
+The worker needs the encryption keys, because customer and supplier details arrive through it.
+
+The POS records no purchase tax (enter input credit as an adjustment to the `input-*` accounts) and no bank
+account numbers (card and UPI methods can still be reconciled against imported statements).

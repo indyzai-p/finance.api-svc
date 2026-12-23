@@ -12,6 +12,7 @@ import (
 	"indyzai/finance/internal/accounting"
 	"indyzai/finance/internal/ledger"
 	"indyzai/finance/internal/platform/store"
+	"indyzai/finance/internal/secure"
 )
 
 func run() error {
@@ -21,6 +22,10 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	keys, err := secure.New(os.Getenv("FINANCE_ENCRYPTION_KEYS"), os.Getenv("FINANCE_ENCRYPTION_ACTIVE_KEY_ID"), os.Getenv("FINANCE_INDEX_KEY"))
+	if err != nil {
+		return err
+	}
 	db, err := store.Open(ctx)
 	if err != nil {
 		return err
@@ -30,7 +35,7 @@ func run() error {
 	if currency == "" {
 		currency = "INR"
 	}
-	if err := accounting.Run(ctx, &ledger.Ledger{Store: db, DefaultCurrency: currency}, url); err != nil && ctx.Err() == nil {
+	if err := accounting.Run(ctx, &ledger.Ledger{Store: db, DefaultCurrency: currency, Keys: keys}, url); err != nil && ctx.Err() == nil {
 		return err
 	}
 	return nil

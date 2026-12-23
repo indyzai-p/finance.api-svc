@@ -50,8 +50,16 @@ type Profile struct {
 	RequireApproval  bool    `json:"requireApproval"`
 	FiscalStartMonth int     `json:"fiscalStartMonth"`
 	Contact          Contact `json:"contact"`
+	// AutoPrepareGST is changed on its own, not with the rest of the profile.
+	AutoPrepareGST bool `json:"autoPrepareGst"`
 	// Configured is false until the profile is first saved.
 	Configured bool `json:"configured"`
+}
+
+// privateProfile is what a profile keeps encrypted.
+type privateProfile struct {
+	Contact
+	AutoPrepareGST bool `json:"autoPrepareGst,omitempty"`
 }
 
 var currencyCountry = map[string]string{"INR": "IN", "GBP": "GB", "AED": "AE", "SAR": "SA", "BHD": "BH", "OMR": "OM", "QAR": "QA", "KWD": "KW", "EUR": "DE"}
@@ -81,7 +89,10 @@ func (l *Ledger) profile(ctx context.Context, r reader, org Organization) (Profi
 		return p, err
 	}
 	p.Region, p.RequireApproval, p.Configured = region.String, approval == 1, true
-	return p, l.unseal(sealed, &p.Contact, "fin_org_profiles", org.ID, org.ID)
+	var private privateProfile
+	err = l.unseal(sealed, &private, "fin_org_profiles", org.ID, org.ID)
+	p.Contact, p.AutoPrepareGST = private.Contact, private.AutoPrepareGST
+	return p, err
 }
 
 func flag(b bool) int {
@@ -123,7 +134,8 @@ func (l *Ledger) SaveProfile(ctx context.Context, org Organization, a Actor, p P
 		if err != nil {
 			return err
 		}
-		sealed, err := l.seal(p.Contact, "fin_org_profiles", org.ID, org.ID)
+		p.AutoPrepareGST = before.AutoPrepareGST
+		sealed, err := l.seal(privateProfile{p.Contact, p.AutoPrepareGST}, "fin_org_profiles", org.ID, org.ID)
 		if err != nil {
 			return err
 		}

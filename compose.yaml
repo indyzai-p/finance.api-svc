@@ -39,6 +39,9 @@ services:
       AUTH_URL: ${AUTH_URL:-http://auth-api:3504}
       FINANCE_AUTH_APPLICATION_ID: ${FINANCE_AUTH_APPLICATION_ID:-}
       FINANCE_ROLES: ${FINANCE_ROLES:-}
+      # Direct GST filing through a GST Suvidha Provider; off while empty.
+      FINANCE_GSP_URL: ${FINANCE_GSP_URL:-}
+      FINANCE_GSP_TOKEN: ${FINANCE_GSP_TOKEN:-}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:9601,*.${GATEWAY_DOMAIN:-indyzai.local},*.indyzai.com}
     # Plain HTTP, so loopback only. Browsers use the gateway (api.<domain>/finance/).
     ports:
@@ -61,5 +64,9 @@ services:
       <<: *db-env
       DBSVC_SERVICE: finance-worker
       # POS publishes into its vhost `pos`; finance has its own broker user there.
+      # Customer and supplier details from POS are stored encrypted.
+      FINANCE_ENCRYPTION_KEYS: ${FINANCE_ENCRYPTION_KEYS:?run make setup first}
+      FINANCE_ENCRYPTION_ACTIVE_KEY_ID: ${FINANCE_ENCRYPTION_ACTIVE_KEY_ID:?run make setup first}
+      FINANCE_INDEX_KEY: ${FINANCE_INDEX_KEY:?run make setup first}
       AMQP_URL: amqp://finance:${FINANCE_AMQP_PASSWORD:?run make -C ../../indyzai.infra up first}@lavinmq:5672/pos
     networks: [shared]

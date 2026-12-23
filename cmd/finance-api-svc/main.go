@@ -75,10 +75,14 @@ func run() error {
 			origins = append(origins, o)
 		}
 	}
+	gsp, err := ledger.NewGSP(os.Getenv("FINANCE_GSP_URL"), os.Getenv("FINANCE_GSP_TOKEN"))
+	if err != nil {
+		return err
+	}
 	api := &httpapi.Server{
 		Auth:         auth,
 		Entitlements: httpapi.NewEntitlements(env("AUTH_URL", "http://auth-api:3504"), application),
-		Ledger:       &ledger.Ledger{Store: db, DefaultCurrency: env("FINANCE_DEFAULT_CURRENCY", "INR"), Keys: keys},
+		Ledger:       &ledger.Ledger{Store: db, DefaultCurrency: env("FINANCE_DEFAULT_CURRENCY", "INR"), Keys: keys, GSP: gsp},
 		Roles:        httpapi.Roles(os.Getenv("FINANCE_ROLES")),
 		Origins:      origins,
 		Ping:         db.Ready,

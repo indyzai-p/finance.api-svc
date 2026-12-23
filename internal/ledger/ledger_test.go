@@ -35,15 +35,15 @@ func install(t *testing.T, db *sql.DB, dialect store.Dialect) {
 	if dir == "" {
 		dir = "../../../../indyzai.db-svc/migrations"
 	}
-	if _, err := db.Exec("SELECT 1 FROM fin_organizations WHERE 1=0"); err == nil {
+	if _, err := db.Exec("SELECT 1 FROM fin_pos_sales WHERE 1=0"); err == nil {
 		return
 	}
 	files := []string{"001_schema.sql"}
 	if dialect == store.MySQL {
-		files = append(files, "002_books.sql", "003_personal.sql")
+		files = append(files, "002_books.sql", "003_personal.sql", "004_pos_sales.sql", "005_pos_records.sql")
 	}
 	if dialect == store.Postgres {
-		files = append(files, "002_indexes.sql", "003_reference_data.sql")
+		files = append(files, "002_indexes.sql", "003_reference_data.sql", "004_pos_sales.sql", "005_pos_records.sql")
 	}
 	for _, name := range files {
 		raw, err := os.ReadFile(filepath.Join(dir, string(dialect), "finance", name))
@@ -84,6 +84,9 @@ func TestLedger(t *testing.T) {
 			scenario(t, l)
 			books(t, l)
 			personal(t, l)
+			gst(t, l)
+			posGST(t, l)
+			posBanks(t, l)
 		})
 	}
 }

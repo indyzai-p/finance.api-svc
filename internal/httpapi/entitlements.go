@@ -121,14 +121,19 @@ var routeFeatures = func() map[string][]string {
 		"GET /api/v1/journals", "GET /api/v1/journals/{id}", "POST /api/v1/journals", "POST /api/v1/journals/{id}/reverse",
 		"GET /api/v1/documents/{id}/journal")
 	add([]string{Books, Sales, Purchases, Banking, Reports}, "GET /api/v1/accounts")
+	add([]string{Sales, Purchases, Banking}, "GET /api/v1/records")
+	add(allFeatures, "GET /api/v1/source")
 	add(trade, "GET /api/v1/parties", "GET /api/v1/parties/{id}", "POST /api/v1/parties", "PUT /api/v1/parties/{id}",
-		"GET /api/v1/documents", "GET /api/v1/documents/{id}", "POST /api/v1/documents/preview", "POST /api/v1/documents",
+		"GET /api/v1/documents", "GET /api/v1/documents/{id}", "GET /api/v1/documents/suggestions", "POST /api/v1/documents/preview", "POST /api/v1/documents",
 		"PUT /api/v1/documents/{id}", "DELETE /api/v1/documents/{id}", "POST /api/v1/documents/{id}/approve", "POST /api/v1/documents/{id}/void",
 		"GET /api/v1/payments", "POST /api/v1/payments", "POST /api/v1/payments/{id}/void",
 		"GET /api/v1/attachments", "POST /api/v1/attachments", "GET /api/v1/attachments/{id}")
 	add([]string{Banking}, "GET /api/v1/bank-accounts", "POST /api/v1/bank-accounts", "GET /api/v1/bank-accounts/{id}/reconciliation",
 		"POST /api/v1/bank-accounts/{id}/statements", "PUT /api/v1/bank-accounts/{id}/matches")
-	add([]string{Reports}, "GET /api/v1/reports/trial-balance", "GET /api/v1/reports/monthly", "GET /api/v1/reports/ageing", "GET /api/v1/reports/tax")
+	add([]string{Reports}, "GET /api/v1/reports/trial-balance", "GET /api/v1/reports/monthly", "GET /api/v1/reports/ageing", "GET /api/v1/reports/tax",
+		"GET /api/v1/reports/ledger", "GET /api/v1/reports/cash-flow", "GET /api/v1/gst", "GET /api/v1/gst/filings", "POST /api/v1/gst/reconcile", "GET /api/v1/gst/due")
+	// Filing and paying tax change the books.
+	add([]string{Books}, "POST /api/v1/gst/filings", "DELETE /api/v1/gst/filings/{id}", "POST /api/v1/gst/payments", "PUT /api/v1/gst/settings", "POST /api/v1/gst/file")
 	add([]string{AuditLog}, "GET /api/v1/audit")
 	return out
 }()

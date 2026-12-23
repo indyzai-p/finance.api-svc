@@ -2,9 +2,11 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"indyzai/finance/internal/ledger"
 	"indyzai/finance/internal/rules"
@@ -71,7 +73,7 @@ func (s *Server) bookRoutes() map[string]handler {
 			return f(r.Context(), o, actor(r), id(r), in.Date)
 		}
 	}
-	return map[string]handler{
+	routes := map[string]handler{
 		"GET /api/v1/countries": func(*http.Request, ledger.Organization) (any, error) {
 			return items(rules.Countries(), nil)
 		},
@@ -105,6 +107,15 @@ func (s *Server) bookRoutes() map[string]handler {
 		"POST /api/v1/parties":     saveParty,
 		"PUT /api/v1/parties/{id}": saveParty,
 
+		// Sales, purchases and payments are recorded in the POS; this lists what it sent.
+		"GET /api/v1/records": func(r *http.Request, o ledger.Organization) (any, error) {
+			limit, offset, err := paged(r)
+			if err != nil {
+				return nil, err
+			}
+			list, total, err := l.Records(r.Context(), o, recordKinds(r), limit, offset)
+			return map[string]any{"items": list, "total": total}, err
+		},
 		"GET /api/v1/documents": func(r *http.Request, o ledger.Organization) (any, error) {
 			limit, offset, err := paged(r)
 			if err != nil {
@@ -250,6 +261,74 @@ func (s *Server) bookRoutes() map[string]handler {
 		"GET /api/v1/reports/tax": func(r *http.Request, o ledger.Organization) (any, error) {
 			return l.TaxReport(r.Context(), o, span(r))
 		},
+		"GET /api/v1/reports/ledger": func(r *http.Request, o ledger.Organization) (any, error) {
+			return l.AccountLedger(r.Context(), o, r.URL.Query().Get("account"), span(r))
+		},
+		"GET /api/v1/reports/cash-flow": func(r *http.Request, o ledger.Organization) (any, error) {
+			return l.CashFlow(r.Context(), o, span(r))
+		},
+		"GET /api/v1/gst": func(r *http.Request, o ledger.Organization) (any, error) {
+			return l.GST(r.Context(), o, r.URL.Query().Get("month"))
+		},
+		"GET /api/v1/gst/filings": func(r *http.Request, o ledger.Organization) (any, error) {
+			return items(l.Filings(r.Context(), o))
+		},
+		"POST /api/v1/gst/filings": func(r *http.Request, o ledger.Organization) (any, error) {
+			in, err := body[ledger.Filing](r)
+			if err != nil {
+				return nil, err
+			}
+			return l.MarkFiled(r.Context(), o, actor(r), in)
+		},
+		"DELETE /api/v1/gst/filings/{id}": func(r *http.Request, o ledger.Organization) (any, error) {
+			return ok, l.RemoveFiling(r.Context(), o, actor(r), id(r))
+		},
+		"POST /api/v1/gst/payments": func(r *http.Request, o ledger.Organization) (any, error) {
+			in, err := body[ledger.GSTPayment](r)
+			if err != nil {
+				return nil, err
+			}
+			journal, err := l.PayGST(r.Context(), o, actor(r), in)
+			return map[string]string{"id": journal}, err
+		},
+		"POST /api/v1/gst/reconcile": func(r *http.Request, o ledger.Organization) (any, error) {
+			// The portal file has many fields that are not compared, so unknown ones are accepted.
+			var in ledger.GSTR2B
+			if json.NewDecoder(r.Body).Decode(&in) != nil {
+				return nil, ledger.Invalid("this is not a GSTR-2B JSON file")
+			}
+			return items(l.Reconcile(r.Context(), o, r.URL.Query().Get("month"), in))
+		},
+		"GET /api/v1/gst/due": func(r *http.Request, o ledger.Organization) (any, error) {
+			return l.GSTDue(r.Context(), o, time.Now())
+		},
+		"PUT /api/v1/gst/settings": func(r *http.Request, o ledger.Organization) (any, error) {
+			in, err := body[struct {
+				AutoPrepare bool `json:"autoPrepare"`
+			}](r)
+			if err != nil {
+				return nil, err
+			}
+			return ok, l.SetAutoPrepare(r.Context(), o, actor(r), in.AutoPrepare)
+		},
+		"POST /api/v1/gst/file": func(r *http.Request, o ledger.Organization) (any, error) {
+			in, err := body[ledger.Filing](r)
+			if err != nil {
+				return nil, err
+			}
+			return l.FileReturn(r.Context(), o, actor(r), in)
+		},
+		"GET /api/v1/documents/suggestions": func(r *http.Request, o ledger.Organization) (any, error) {
+			kind := r.URL.Query().Get("kind")
+			if err := permit(r, kind); err != nil {
+				return nil, err
+			}
+			return items(l.Suggestions(r.Context(), o, kind))
+		},
+		"GET /api/v1/source": func(r *http.Request, o ledger.Organization) (any, error) {
+			linked, err := l.POSLinked(r.Context(), o)
+			return map[string]bool{"posLinked": linked}, err
+		},
 		"GET /api/v1/reports/monthly": func(r *http.Request, o ledger.Organization) (any, error) {
 			return items(l.Monthly(r.Context(), o))
 		},
@@ -261,4 +340,41 @@ func (s *Server) bookRoutes() map[string]handler {
 			return l.Audit(r.Context(), o, actor(r), limit, offset)
 		},
 	}
+	// Once a point of sale feeds the organization, its sales, purchases, payments and parties are
+	// recorded there; only corrections (voids, adjustment journals) are made here.
+	for _, pattern := range manualEntry {
+		next := routes[pattern]
+		routes[pattern] = func(r *http.Request, o ledger.Organization) (any, error) {
+			linked, err := l.POSLinked(r.Context(), o)
+			if err != nil {
+				return nil, err
+			}
+			if linked {
+				return nil, ledger.Invalid("this organization is linked to a point of sale: record it there, or post an adjustment journal")
+			}
+			return next(r, o)
+		}
+	}
+	return routes
+}
+
+var manualEntry = []string{
+	"POST /api/v1/parties", "PUT /api/v1/parties/{id}", "POST /api/v1/documents", "PUT /api/v1/documents/{id}",
+	"POST /api/v1/documents/{id}/approve", "POST /api/v1/payments", "POST /api/v1/bank-accounts",
+}
+
+// recordKinds is what the caller asked for, narrowed to what their features cover.
+func recordKinds(r *http.Request) []string {
+	sets := map[string][]string{
+		"sales":     {ledger.RecordSale, ledger.RecordRefund},
+		"purchases": {ledger.RecordPurchase},
+		"payments":  {ledger.RecordPayment, ledger.RecordSettlement, ledger.RecordCash},
+		"methods":   {ledger.RecordMethod},
+	}
+	view := r.URL.Query().Get("view")
+	allowed := map[string]bool{"sales": has(r, Sales), "purchases": has(r, Purchases), "payments": has(r, Sales, Purchases, Banking), "methods": has(r, Banking)}
+	if !allowed[view] {
+		return nil
+	}
+	return sets[view]
 }

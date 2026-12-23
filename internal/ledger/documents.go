@@ -493,6 +493,9 @@ func (l *Ledger) Approve(ctx context.Context, org Organization, a Actor, id stri
 		if stored.Status != Draft {
 			return Invalid("the document is not a draft")
 		}
+		if err := l.unfiled(ctx, tx, org, stored.Kind, stored.IssueDate); err != nil {
+			return err
+		}
 		d, profile, err := l.compute(ctx, tx, org, stored.DocumentInput, stored.ID)
 		if err != nil {
 			return err
@@ -566,6 +569,9 @@ func (l *Ledger) VoidDocument(ctx context.Context, org Organization, a Actor, id
 		}
 		journal := ""
 		if d.Status != Draft {
+			if err := l.unfiled(ctx, tx, org, d.Kind, d.IssueDate); err != nil {
+				return err
+			}
 			paid, err := l.count(ctx, tx, "SELECT COUNT(*) FROM fin_allocations a JOIN fin_payments p ON p.payment_id=a.payment_id WHERE a.organization_id=? AND a.document_id=? AND p.status='POSTED'", org.ID, d.ID)
 			if err != nil {
 				return err
