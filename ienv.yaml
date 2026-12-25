@@ -1,0 +1,20 @@
+# Read by iEnv from each release tag (indyzai.infra/docs/deployment-vm.md). Listed settings and secrets must
+# have values in the iEnv environment (services.<name>.env / .secrets). Settings a service needs before iCreds
+# can serve it come from /etc/indyzai/bootstrap/<name>.env on the machine. A change to commands, role or
+# names needs a new approval.
+services:
+  - name: finance-api
+    role: app
+    asset: indyzai-finance-linux-{arch}.tar.gz
+    command: ./finance-api-svc
+    health: http://127.0.0.1:8081/healthz
+    needs: [auth-api]
+    env: [DBSVC_ADDR, AUTH_GRPC_ADDR, AUTH_URL, CORS_ORIGINS, HTTP_ADDR, FINANCE_DB_DIALECT, FINANCE_ENCRYPTION_ACTIVE_KEY_ID]
+    secrets: [DBSVC_TOKEN, AMQP_URL, FINANCE_ENCRYPTION_KEYS, FINANCE_INDEX_KEY]
+  - name: finance-worker
+    role: app
+    asset: indyzai-finance-linux-{arch}.tar.gz
+    command: ./finance-worker-svc
+    needs: [finance-api]
+    env: [DBSVC_ADDR, AUTH_GRPC_ADDR, AUTH_URL, CORS_ORIGINS, FINANCE_DB_DIALECT, FINANCE_ENCRYPTION_ACTIVE_KEY_ID]
+    secrets: [DBSVC_TOKEN, AMQP_URL, FINANCE_ENCRYPTION_KEYS, FINANCE_INDEX_KEY]
