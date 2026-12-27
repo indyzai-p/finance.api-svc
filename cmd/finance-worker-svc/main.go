@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"errors"
+	"indyzai/finance/internal/platform/telemetry"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -16,6 +17,7 @@ import (
 )
 
 func run() error {
+	defer telemetry.Start("finance-worker")()
 	url := os.Getenv("AMQP_URL")
 	if url == "" {
 		return errors.New("AMQP_URL required")

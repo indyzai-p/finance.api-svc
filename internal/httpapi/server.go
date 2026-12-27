@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"indyzai/finance/internal/ledger"
+	"indyzai/finance/internal/platform/accesslog"
 )
 
 // Server serves the API.
@@ -324,7 +325,7 @@ func (s *Server) Handler() http.Handler {
 	for pattern, h := range routes {
 		m.HandleFunc(pattern, s.scoped(pattern, h))
 	}
-	return s.cors(http.MaxBytesHandler(m, 3<<20))
+	return s.cors(http.MaxBytesHandler(accesslog.Routes(m), 3<<20))
 }
 
 // originAllowed matches an exact origin, "host:port" or "*.domain".

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"indyzai/finance/internal/platform/telemetry"
 	"log/slog"
 	"net"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 
 	"indyzai/finance/internal/httpapi"
 	"indyzai/finance/internal/ledger"
+	"indyzai/finance/internal/platform/accesslog"
 	"indyzai/finance/internal/platform/store"
 	"indyzai/finance/internal/secure"
 )
@@ -46,6 +48,7 @@ func healthcheck(addr string) error {
 }
 
 func run() error {
+	defer telemetry.Start("finance-api")()
 	addr := env("HTTP_ADDR", ":8080")
 	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
 		return healthcheck(addr)
@@ -88,7 +91,7 @@ func run() error {
 		Ping:         db.Ready,
 	}
 	server := &http.Server{
-		Addr: addr, Handler: api.Handler(),
+		Addr: addr, Handler: accesslog.Handler(accesslog.New(telemetry.Tee(os.Stdout)), telemetry.HTTP(api.Handler(), accesslog.Route)),
 		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: time.Minute,
 	}
 	go func() {

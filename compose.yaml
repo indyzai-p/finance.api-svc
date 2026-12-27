@@ -8,6 +8,7 @@ x-podman:
 
 x-db-env: &db-env
   # Another engine: DIALECT=postgres|oracle and DBSVC_ADDR=db-postgres-svc:9090|db-oracle-svc:9090.
+  NEW_RELIC_LICENSE_KEY: ${NEW_RELIC_LICENSE_KEY:-}  # empty: New Relic is off
   FINANCE_DB_DIALECT: ${FINANCE_DB_DIALECT:-mysql}
   DBSVC_ADDR: ${DBSVC_ADDR:-db-mysql-svc:9090}
   DBSVC_MODULE: finance
