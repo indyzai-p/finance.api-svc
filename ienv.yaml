@@ -8,7 +8,7 @@ services:
     asset: indyzai-finance-linux-{arch}.tar.gz
     command: ./finance-api-svc
     health: http://127.0.0.1:8081/healthz
-    needs: [auth-api]
+    needs: [auth-api, db-postgres]
     env: [DBSVC_ADDR, AUTH_GRPC_ADDR, AUTH_URL, CORS_ORIGINS, HTTP_ADDR, FINANCE_DB_DIALECT, FINANCE_ENCRYPTION_ACTIVE_KEY_ID]
     secrets: [DBSVC_TOKEN, AMQP_URL, FINANCE_ENCRYPTION_KEYS, FINANCE_INDEX_KEY]
   - name: finance-worker
